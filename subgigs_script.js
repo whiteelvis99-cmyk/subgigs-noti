@@ -684,43 +684,58 @@
         return ENTERED_RE.test(html);
     }
 
-    async function verifyAndAlert(campaignId) {
-        alertChecking.add(campaignId);
-        try {
-            const left = await spotsLeft(campaignId);
-            if (!(left > 0)) {
-                alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
-                return;
-            }
-            const live = await liveStatus(campaignId);
-            if (!live.ok) {
-                const t = Date.now();
-                alertNextCheck.set(campaignId, Math.max(t + 500, Math.min(live.retryAt + 100, t + 30000)));
-                return;
-            }
-            const isEntered = await enteredStatus(campaignId);
-            if (isEntered) {
-                markEntered(campaignId);
-                return;
-            }
-            if (alertSentThisOpen.has(campaignId) || !spotCounts.has(campaignId) || alreadyHandled(campaignId)) return;
+    
+async function verifyAndAlert(campaignId) {
+    alertChecking.add(campaignId);
+    try {
+        const left = await spotsLeft(campaignId);
 
-            alertSentThisOpen.add(campaignId);
-            alertLastSent.set(campaignId, Date.now());
-            const lines = [`${location.origin}/campaigns/${campaignId}`];
-            if (!live.known) lines.push('Could not confirm it has opened to you.');
-            if (isEntered == null) lines.push('Could not confirm you have not already entered it.');
-            if (!live.known && !alertLiveUnknownLogged) {
-                alertLiveUnknownLogged = true;
-                console.log('[sg] live_at lookup unavailable, alerting on capacity only');
-            }
-            console.log(`[sg] spot alert ${campaignId} spots=${left} live=${live.known ? 'checked' : 'unverified'} entered=${isEntered == null ? 'unverified' : 'no'}`);
-            desktopNotice(`Spots available: ${left}`, lines.join('\n'));
-        } catch (e) {
-        } finally {
-            alertChecking.delete(campaignId);
+        if (!(left > 0)) {
+            alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
+            return;
         }
+
+        const live = await liveStatus(campaignId);
+
+        // Do not alert unless opening time is confirmed.
+        if (!live.ok || !live.known) {
+            alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
+            return;
+        }
+
+        const isEntered = await enteredStatus(campaignId);
+
+        // Retry quietly if the campaign page cannot be checked.
+        if (isEntered === null) {
+            alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
+            return;
+        }
+
+        if (isEntered) {
+            markEntered(campaignId);
+            return;
+        }
+
+        if (
+            alertSentThisOpen.has(campaignId) ||
+            !spotCounts.has(campaignId) ||
+            alreadyHandled(campaignId)
+        ) return;
+
+        alertSentThisOpen.add(campaignId);
+        alertLastSent.set(campaignId, Date.now());
+
+        const url = `${location.origin}/campaigns/${campaignId}`;
+
+        console.log(`[sg] verified spot alert ${campaignId} spots=${left}`);
+        desktopNotice(`Spots available: ${left}`, url);
+
+    } catch (e) {
+        alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
+    } finally {
+        alertChecking.delete(campaignId);
     }
+}
 
     function alertTick() {
         try {

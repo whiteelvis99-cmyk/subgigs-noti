@@ -688,21 +688,42 @@ async function fetchHtml(url) {
         }
     }
 
-    async function liveStatus(campaignId) {
-        const now = Date.now();
-        const rows = await supabaseGet(`/rest/v1/campaigns?select=live_at,priority_access_window_seconds&id=eq.${campaignId}&limit=1`);
-        if (rows && rows[0]) {
-            const liveAt = Date.parse(rows[0].live_at);
-            const seconds = Number(rows[0].priority_access_window_seconds) || 0;
-            if (Number.isFinite(liveAt)) {
-                if (liveAt > now) return { ok: false, retryAt: liveAt };
-                const publicAt = liveAt + seconds * 1000;
-                if (seconds > 0 && publicAt > now && !userHasPriority) return { ok: false, retryAt: publicAt };
-                return { ok: true, known: true };
-            }
-        }
-        return { ok: true, known: false };
+    
+async function liveStatus(campaignId) {
+    const now = Date.now();
+
+    const rows = await supabaseGet(
+        `/rest/v1/campaigns?select=id,live_at,priority_access_window_seconds&id=eq.${campaignId}&limit=1`
+    );
+
+    // If the database check fails, do not alert.
+    if (!rows) {
+        return { ok: false, known: false };
     }
+
+    // If the campaign does not exist, reject it.
+    if (!rows.length || !rows[0].id) {
+        return { ok: false, known: true };
+    }
+
+    const liveAt = Date.parse(rows[0].live_at);
+    const seconds = Number(rows[0].priority_access_window_seconds) || 0;
+
+    if (Number.isFinite(liveAt)) {
+        if (liveAt > now) {
+            return { ok: false, known: true, retryAt: liveAt };
+        }
+
+        const publicAt = liveAt + seconds * 1000;
+
+        if (seconds > 0 && publicAt > now && !userHasPriority) {
+            return { ok: false, known: true, retryAt: publicAt };
+        }
+    }
+
+    return { ok: true, known: true };
+}
+
 
     async function enteredStatus(campaignId) {
         if (Date.now() < vercelPauseUntil) return null;

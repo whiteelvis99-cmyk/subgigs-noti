@@ -36,7 +36,7 @@
         supabaseUrl: 'https://kemvnhqbfaztwyhcerqh.supabase.co',
         supabaseKey: 'sb_publishable_p1bpyo6pXEiVtXTVso4W_A_XYfLmOqv',
 
-        alertSettleMs: 1000,
+        absentMs: 10 * 60 * 1000,
         alertTickMs: 300,
         alertFreshMs: 5000,
         alertRecheckMs: 2000,

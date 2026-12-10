@@ -24,7 +24,7 @@
 
     const CONFIG = {
         capacityPollMs: 500,
-        absentMs: 1500,
+        absentMs: 10 * 60 * 1000,
         maintenanceInterval: 10 * 60 * 1000,
 
         renewBelowMs: 8 * 60 * 1000,

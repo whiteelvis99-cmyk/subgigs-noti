@@ -579,23 +579,52 @@
         setHud(`PAUSED ${Math.ceil(wait / 1000)}s`);
     }
 
-    async function fetchHtml(url) {
-        const response = await fetch(url, {
-            credentials: 'include',
-            cache: 'no-store',
-            priority: 'high'
-        });
-        if (response.status === 429 || response.status === 502 || response.status === 503) {
-            noteVercelLimit();
-            return null;
-        }
-        const html = await response.text();
-        if (String(response.url || '').includes('/login') || /sign in to subsgigs/i.test(html)) {
-            goLogin();
-            return null;
-        }
-        return html;
+    
+async function fetchHtml(url) {
+    const response = await fetch(url, {
+        credentials: 'include',
+        cache: 'no-store',
+        priority: 'high',
+        redirect: 'follow'
+    });
+
+    if (response.status === 429 || response.status === 502 || response.status === 503) {
+        noteVercelLimit();
+        return null;
     }
+
+    const html = await response.text();
+
+    if (
+        String(response.url || '').includes('/login') ||
+        /sign in to subsgigs/i.test(html)
+    ) {
+        goLogin();
+        return null;
+    }
+
+    // Reject unsuccessful responses.
+    if (!response.ok) {
+        return null;
+    }
+
+    // Reject campaigns redirected to another page, such as the homepage.
+    const requestedUrl = new URL(url, location.href);
+    const finalUrl = new URL(response.url);
+
+    const requestedPath = requestedUrl.pathname.replace(/\/+$/, '');
+    const finalPath = finalUrl.pathname.replace(/\/+$/, '');
+
+    if (
+        requestedUrl.origin !== finalUrl.origin ||
+        requestedPath !== finalPath
+    ) {
+        console.log('[sg] Rejected redirected campaign:', url);
+        return null;
+    }
+
+    return html;
+}
 
     function spotsLeft(campaignId) {
         const url = `${CONFIG.supabaseUrl}/rest/v1/campaign_capacity?select=spots_left&campaign_id=eq.${campaignId}`;

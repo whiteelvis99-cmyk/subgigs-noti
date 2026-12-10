@@ -698,7 +698,7 @@ async function verifyAndAlert(campaignId) {
         const live = await liveStatus(campaignId);
 
         // Do not alert unless opening time is confirmed.
-        if (!live.ok || !live.known) {
+        if (!live.ok) {
             alertNextCheck.set(campaignId, Date.now() + CONFIG.alertRecheckMs);
             return;
         }

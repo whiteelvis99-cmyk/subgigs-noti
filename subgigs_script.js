@@ -827,6 +827,238 @@ async function verifyAndAlert(campaignId) {
     }
 
     function maintenance() {
+        
+// ===== AUTOMATIC CAMPAIGN ENTRY =====
+
+const autoEntryAttempted = new Set();
+const autoEntryRunning = new Set();
+const autoEntryRetries = new Map();
+
+function getCampaignIdFromCard(button) {
+    let node = button;
+
+    for (let depth = 0; depth < 9 && node; depth++) {
+        const ids = new Set();
+
+        for (const link of node.querySelectorAll('a[href]')) {
+            try {
+                const match = new URL(link.href, location.href).pathname.match(ID_RE);
+                if (match) ids.add(match[1]);
+            } catch (e) {}
+        }
+
+        if (ids.size === 1) return [...ids][0];
+        if (ids.size > 1) return null;
+
+        node = node.parentElement;
+    }
+
+    return null;
+}
+
+function findSaveButton(campaignId) {
+    for (const button of document.querySelectorAll('button, [role="button"]')) {
+        const label = (button.innerText || button.textContent || '')
+            .trim()
+            .replace(/\s+/g, ' ');
+
+        if (!/^save a spot$/i.test(label)) continue;
+        if (button.disabled || button.getAttribute('aria-disabled') === 'true') continue;
+
+        const rect = button.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+
+        if (getCampaignIdFromCard(button) === campaignId) return button;
+    }
+
+    return null;
+}
+
+function getEntryFeedback(previousText) {
+    const selectors = [
+        '[role="alert"]',
+        '[role="status"]',
+        '[data-sonner-toast]',
+        '[data-radix-toast-root]',
+        '[aria-live="polite"]',
+        '[aria-live="assertive"]'
+    ];
+
+    const messages = [];
+
+    for (const selector of selectors) {
+        for (const element of document.querySelectorAll(selector)) {
+            const text = (element.innerText || element.textContent || '').trim();
+            if (text) messages.push(text);
+        }
+    }
+
+    const currentText = document.body ? document.body.innerText : '';
+    if (currentText.length > previousText.length) {
+        messages.push(currentText.slice(previousText.length));
+    }
+
+    const combined = messages.join(' ').replace(/\s+/g, ' ');
+
+    if (/you have entered/i.test(combined)) return 'success';
+
+    if (/unable to reserve|reservation failed|spots? (?:are )?no longer available|no spots left|please try again|something went wrong/i.test(combined)) {
+        return 'error';
+    }
+
+    return '';
+}
+
+async function attemptCampaignEntry(campaignId, button) {
+    if (
+        !isCampaignId(campaignId) ||
+        alreadyHandled(campaignId) ||
+        autoEntryRunning.has(campaignId) ||
+        autoEntryAttempted.has(campaignId)
+    ) return;
+
+    autoEntryRunning.add(campaignId);
+
+    const url = `${location.origin}/campaigns/${campaignId}`;
+    const previousText = document.body ? document.body.innerText : '';
+
+    try {
+        setHud('CLICKING SAVE A SPOT');
+
+        console.log(`[sg] attempting campaign entry: ${campaignId}`);
+
+        button.click();
+
+        let result = '';
+
+        // Wait for the site's response and reservation state.
+        for (let i = 0; i < 36; i++) {
+            await sleep(250);
+
+            if (held.has(campaignId)) {
+                result = 'success';
+                break;
+            }
+
+            result = getEntryFeedback(previousText);
+            if (result) break;
+        }
+
+        // Only retry when the site explicitly reports failure.
+        if (result === 'error') {
+            const retries = autoEntryRetries.get(campaignId) || 0;
+
+            if (retries < 1) {
+                await sleep(1000);
+
+                if (document.readyState === 'complete' && !alreadyHandled(campaignId)) {
+                    const freshButton = findSaveButton(campaignId);
+
+                    if (freshButton) {
+                        autoEntryRetries.set(campaignId, retries + 1);
+                        console.log(`[sg] explicit failure; retrying once: ${campaignId}`);
+
+                        const retryBaseline = document.body ? document.body.innerText : '';
+                        freshButton.click();
+
+                        result = '';
+
+                        for (let i = 0; i < 36; i++) {
+                            await sleep(250);
+
+                            if (held.has(campaignId)) {
+                                result = 'success';
+                                break;
+                            }
+
+                            result = getEntryFeedback(retryBaseline);
+                            if (result) break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (result === 'success' || held.has(campaignId)) {
+            markEntered(campaignId);
+            autoEntryAttempted.add(campaignId);
+
+            setHud('ENTRY CONFIRMED');
+
+            console.log(`[sg] campaign entry confirmed: ${campaignId}`);
+
+            desktopNotice('Spot entered', url);
+            return;
+        }
+
+        // An uncertain result must not trigger another blind click.
+        autoEntryAttempted.add(campaignId);
+
+        setHud('ENTRY NOT CONFIRMED');
+
+        console.log(`[sg] entry not confirmed; will not blindly click again: ${campaignId}`);
+
+    } catch (error) {
+        autoEntryAttempted.add(campaignId);
+        setHud('ENTRY ERROR');
+
+        console.log(`[sg] entry error for ${campaignId}:`, error.message);
+
+    } finally {
+        autoEntryRunning.delete(campaignId);
+    }
+}
+
+function scanCampaignButtons() {
+    if (
+        isLoginPage() ||
+        !location.pathname.startsWith('/campaigns') ||
+        isSnagPage()
+    ) return;
+
+    for (const button of document.querySelectorAll('button, [role="button"]')) {
+        const label = (button.innerText || button.textContent || '')
+            .trim()
+            .replace(/\s+/g, ' ');
+
+        if (!/^save a spot$/i.test(label)) continue;
+
+        const campaignId = getCampaignIdFromCard(button);
+        if (!campaignId) continue;
+
+        if (
+            alreadyHandled(campaignId) ||
+            autoEntryRunning.has(campaignId) ||
+            autoEntryAttempted.has(campaignId)
+        ) continue;
+
+        attemptCampaignEntry(campaignId, button);
+    }
+}
+
+function startAutoEntry() {
+    setHud('AUTO ENTRY WATCHING');
+
+    // Catch newly added buttons and campaign cards.
+    const observer = new MutationObserver(() => scanCampaignButtons());
+
+    if (document.documentElement) {
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true
+        });
+    }
+
+    // Backup scan in case the site changes a button without adding a node.
+    setInterval(scanCampaignButtons, 250);
+
+    scanCampaignButtons();
+
+    console.log('[sg] automatic campaign entry is watching');
+}
+
+// ===== END AUTOMATIC CAMPAIGN ENTRY =====
+
         try {
             if (alertLastSent.size > 1000) alertLastSent.clear();
             if (alertNextCheck.size > 1000) alertNextCheck.clear();
@@ -954,21 +1186,23 @@ async function verifyAndAlert(campaignId) {
         }
     }
 
-    async function boot() {
-        loadEntered();
-        createHUD();
-        preconnect(CONFIG.supabaseUrl);
-        evaluateSession();
-        await syncProfile();
-        await syncReservations();
-        capacityLoop();
+    
+async function boot() {
+    loadEntered();
+    createHUD();
+    preconnect(CONFIG.supabaseUrl);
+    evaluateSession();
 
-        setInterval(syncReservations, 2000);
-        setInterval(maintenance, CONFIG.maintenanceInterval);
-        setInterval(evaluateSession, 20000);
-        setInterval(watchPage, 500);
-        setInterval(alertTick, CONFIG.alertTickMs);
-    }
+    await syncProfile();
+    await syncReservations();
+
+    setInterval(syncReservations, 2000);
+    setInterval(maintenance, CONFIG.maintenanceInterval);
+    setInterval(evaluateSession, 20000);
+    setInterval(watchPage, 500);
+
+    startAutoEntry();
+}
 
     evaluateSession();
 

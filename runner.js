@@ -129,7 +129,7 @@ async function listenForCommands() {
   }
 }
 
-const TELEGRAM_TITLES = [/^spots available/i];
+const TELEGRAM_TITLES = [/^spot entered/i];
 
 function onNotify(title, text) {
   log(`[notify] ${title} — ${String(text).replace(/\n/g, ' | ')}`);

@@ -827,8 +827,13 @@ async function verifyAndAlert(campaignId) {
     }
 
     function maintenance() {
-        
-// ===== AUTOMATIC CAMPAIGN ENTRY =====
+
+        try {
+            if (alertLastSent.size > 1000) alertLastSent.clear();
+            if (alertNextCheck.size > 1000) alertNextCheck.clear();
+        } catch (e) {}
+    }
+    // ===== AUTOMATIC CAMPAIGN ENTRY =====
 
 const autoEntryAttempted = new Set();
 const autoEntryRunning = new Set();
@@ -1058,12 +1063,6 @@ function startAutoEntry() {
 }
 
 // ===== END AUTOMATIC CAMPAIGN ENTRY =====
-
-        try {
-            if (alertLastSent.size > 1000) alertLastSent.clear();
-            if (alertNextCheck.size > 1000) alertNextCheck.clear();
-        } catch (e) {}
-    }
 
     function formatLeft(ms) {
         if (ms == null) return 'no session cookie';

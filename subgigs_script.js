@@ -1055,11 +1055,60 @@ function startAutoEntry() {
     }
 
     // Backup scan in case the site changes a button without adding a node.
-    setInterval(scanCampaignButtons, 250);
 
-    scanCampaignButtons();
+let lastScanReport = '';
 
-    console.log('[sg] automatic campaign entry is watching');
+function scanCampaignButtons() {
+    if (
+        isLoginPage() ||
+        !location.pathname.startsWith('/campaigns') ||
+        isSnagPage()
+    ) return;
+
+    const elements = [
+        ...document.querySelectorAll(
+            'button, a, [role="button"], input[type="button"], input[type="submit"]'
+        )
+    ];
+
+    const candidates = elements.filter(element => {
+        const text = (
+            element.innerText ||
+            element.textContent ||
+            element.value ||
+            ''
+        ).trim().replace(/\s+/g, ' ');
+
+        return /save.{0,15}spot/i.test(text);
+    });
+
+    const report = {
+        url: location.href,
+        readyState: document.readyState,
+        elementsChecked: elements.length,
+        matchingButtons: candidates.length,
+        candidates: candidates.slice(0, 10).map(element => ({
+            tag: element.tagName,
+            text: (
+                element.innerText ||
+                element.textContent ||
+                element.value ||
+                ''
+            ).trim().replace(/\s+/g, ' ').slice(0, 100),
+            role: element.getAttribute('role'),
+            className: String(element.className || '').slice(0, 150),
+            disabled: !!element.disabled,
+            campaignId: getCampaignIdFromCard(element),
+            html: element.outerHTML.slice(0, 400)
+        }))
+    };
+
+    const signature = JSON.stringify(report);
+
+    if (signature !== lastScanReport) {
+        lastScanReport = signature;
+        console.log('[sg] BUTTON DIAGNOSTIC:', JSON.stringify(report));
+    }
 }
 
 // ===== END AUTOMATIC CAMPAIGN ENTRY =====

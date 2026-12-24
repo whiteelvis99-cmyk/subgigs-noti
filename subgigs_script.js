@@ -833,308 +833,111 @@ async function verifyAndAlert(campaignId) {
             if (alertNextCheck.size > 1000) alertNextCheck.clear();
         } catch (e) {}
     }
-    // ===== AUTOMATIC CAMPAIGN ENTRY =====
+    // ===== CAMPAIGN BUTTON DIAGNOSTICS =====
 
-const autoEntryAttempted = new Set();
-const autoEntryRunning = new Set();
-const autoEntryRetries = new Map();
+    let lastScanReport = '';
 
-function getCampaignIdFromCard(button) {
-    let node = button;
+    function getCampaignIdFromCard(button) {
+        let node = button;
 
-    for (let depth = 0; depth < 9 && node; depth++) {
-        const ids = new Set();
+        for (let depth = 0; depth < 9 && node; depth++) {
+            const ids = new Set();
 
-        for (const link of node.querySelectorAll('a[href]')) {
-            try {
-                const match = new URL(link.href, location.href).pathname.match(ID_RE);
-                if (match) ids.add(match[1]);
-            } catch (e) {}
-        }
-
-        if (ids.size === 1) return [...ids][0];
-        if (ids.size > 1) return null;
-
-        node = node.parentElement;
-    }
-
-    return null;
-}
-
-function findSaveButton(campaignId) {
-    for (const button of document.querySelectorAll('button, [role="button"]')) {
-        const label = (button.innerText || button.textContent || '')
-            .trim()
-            .replace(/\s+/g, ' ');
-
-        if (!/^save a spot$/i.test(label)) continue;
-        if (button.disabled || button.getAttribute('aria-disabled') === 'true') continue;
-
-        const rect = button.getBoundingClientRect();
-        if (!rect.width || !rect.height) continue;
-
-        if (getCampaignIdFromCard(button) === campaignId) return button;
-    }
-
-    return null;
-}
-
-function getEntryFeedback(previousText) {
-    const selectors = [
-        '[role="alert"]',
-        '[role="status"]',
-        '[data-sonner-toast]',
-        '[data-radix-toast-root]',
-        '[aria-live="polite"]',
-        '[aria-live="assertive"]'
-    ];
-
-    const messages = [];
-
-    for (const selector of selectors) {
-        for (const element of document.querySelectorAll(selector)) {
-            const text = (element.innerText || element.textContent || '').trim();
-            if (text) messages.push(text);
-        }
-    }
-
-    const currentText = document.body ? document.body.innerText : '';
-    if (currentText.length > previousText.length) {
-        messages.push(currentText.slice(previousText.length));
-    }
-
-    const combined = messages.join(' ').replace(/\s+/g, ' ');
-
-    if (/you have entered/i.test(combined)) return 'success';
-
-    if (/unable to reserve|reservation failed|spots? (?:are )?no longer available|no spots left|please try again|something went wrong/i.test(combined)) {
-        return 'error';
-    }
-
-    return '';
-}
-
-async function attemptCampaignEntry(campaignId, button) {
-    if (
-        !isCampaignId(campaignId) ||
-        alreadyHandled(campaignId) ||
-        autoEntryRunning.has(campaignId) ||
-        autoEntryAttempted.has(campaignId)
-    ) return;
-
-    autoEntryRunning.add(campaignId);
-
-    const url = `${location.origin}/campaigns/${campaignId}`;
-    const previousText = document.body ? document.body.innerText : '';
-
-    try {
-        setHud('CLICKING SAVE A SPOT');
-
-        console.log(`[sg] attempting campaign entry: ${campaignId}`);
-
-        button.click();
-
-        let result = '';
-
-        // Wait for the site's response and reservation state.
-        for (let i = 0; i < 36; i++) {
-            await sleep(250);
-
-            if (held.has(campaignId)) {
-                result = 'success';
-                break;
+            for (const link of node.querySelectorAll('a[href]')) {
+                try {
+                    const match = new URL(link.href, location.href).pathname.match(ID_RE);
+                    if (match) ids.add(match[1]);
+                } catch (e) {}
             }
 
-            result = getEntryFeedback(previousText);
-            if (result) break;
+            if (ids.size === 1) return [...ids][0];
+            if (ids.size > 1) return null;
+
+            node = node.parentElement;
         }
 
-        // Only retry when the site explicitly reports failure.
-        if (result === 'error') {
-            const retries = autoEntryRetries.get(campaignId) || 0;
+        return null;
+    }
 
-            if (retries < 1) {
-                await sleep(1000);
+    function scanCampaignButtons() {
+        if (
+            isLoginPage() ||
+            !location.pathname.startsWith('/campaigns') ||
+            isSnagPage()
+        ) return;
 
-                if (document.readyState === 'complete' && !alreadyHandled(campaignId)) {
-                    const freshButton = findSaveButton(campaignId);
+        const elements = [
+            ...document.querySelectorAll(
+                'button, a, [role="button"], input[type="button"], input[type="submit"]'
+            )
+        ];
 
-                    if (freshButton) {
-                        autoEntryRetries.set(campaignId, retries + 1);
-                        console.log(`[sg] explicit failure; retrying once: ${campaignId}`);
+        const candidates = elements.filter(element => {
+            const text = normalizeButtonText(element);
+            return /save.{0,20}spot/i.test(text);
+        });
 
-                        const retryBaseline = document.body ? document.body.innerText : '';
-                        freshButton.click();
+        const report = {
+            page: location.href,
+            readyState: document.readyState,
+            elementsChecked: elements.length,
+            matchingButtons: candidates.length,
 
-                        result = '';
+            candidates: candidates.slice(0, 10).map(element => {
+                let card = element;
+                let surroundingText = '';
 
-                        for (let i = 0; i < 36; i++) {
-                            await sleep(250);
+                for (let depth = 0; card && depth < 9; depth++, card = card.parentElement) {
+                    const text = (card.innerText || card.textContent || '')
+                        .replace(/\s+/g, ' ')
+                        .trim();
 
-                            if (held.has(campaignId)) {
-                                result = 'success';
-                                break;
-                            }
-
-                            result = getEntryFeedback(retryBaseline);
-                            if (result) break;
-                        }
+                    if (text.length > 30) {
+                        surroundingText = text.slice(0, 500);
+                        if (text.length > 100) break;
                     }
                 }
-            }
+
+                return {
+                    tag: element.tagName,
+                    text: normalizeButtonText(element),
+                    role: element.getAttribute('role'),
+                    className: String(element.className || '').slice(0, 150),
+                    disabled: !!element.disabled,
+                    ariaDisabled: element.getAttribute('aria-disabled'),
+                    visible: !!element.getClientRects().length,
+                    campaignId: getCampaignIdFromCard(element),
+                    surroundingText,
+                    html: element.outerHTML.slice(0, 600)
+                };
+            })
+        };
+
+        const signature = JSON.stringify(report);
+
+        if (signature !== lastScanReport) {
+            lastScanReport = signature;
+            console.log(
+                '[sg] BUTTON DIAGNOSTIC:',
+                JSON.stringify(report)
+            );
         }
-
-        if (result === 'success' || held.has(campaignId)) {
-            markEntered(campaignId);
-            autoEntryAttempted.add(campaignId);
-
-            setHud('ENTRY CONFIRMED');
-
-            console.log(`[sg] campaign entry confirmed: ${campaignId}`);
-
-            desktopNotice('Spot entered', url);
-            return;
-        }
-
-        // An uncertain result must not trigger another blind click.
-        autoEntryAttempted.add(campaignId);
-
-        setHud('ENTRY NOT CONFIRMED');
-
-        console.log(`[sg] entry not confirmed; will not blindly click again: ${campaignId}`);
-
-    } catch (error) {
-        autoEntryAttempted.add(campaignId);
-        setHud('ENTRY ERROR');
-
-        console.log(`[sg] entry error for ${campaignId}:`, error.message);
-
-    } finally {
-        autoEntryRunning.delete(campaignId);
-    }
-}
-
-function scanCampaignButtons() {
-    if (
-        isLoginPage() ||
-        !location.pathname.startsWith('/campaigns') ||
-        isSnagPage()
-    ) return;
-
-    for (const button of document.querySelectorAll('button, [role="button"]')) {
-        const label = (button.innerText || button.textContent || '')
-            .trim()
-            .replace(/\s+/g, ' ');
-
-        if (!/^save a spot$/i.test(label)) continue;
-
-        const campaignId = getCampaignIdFromCard(button);
-        if (!campaignId) continue;
-
-        if (
-            alreadyHandled(campaignId) ||
-            autoEntryRunning.has(campaignId) ||
-            autoEntryAttempted.has(campaignId)
-        ) continue;
-
-        attemptCampaignEntry(campaignId, button);
-    }
-}
-
-function startAutoEntry() {
-    setHud('AUTO ENTRY WATCHING');
-
-    // Catch newly added buttons and campaign cards.
-    const observer = new MutationObserver(() => scanCampaignButtons());
-
-    if (document.documentElement) {
-        observer.observe(document.documentElement, {
-            childList: true,
-            subtree: true
-        });
     }
 
-    // Backup scan in case the site changes a button without adding a node.
-
-let lastScanReport = '';
-
-function scanCampaignButtons() {
-    if (
-        isLoginPage() ||
-        !location.pathname.startsWith('/campaigns') ||
-        isSnagPage()
-    ) return;
-
-    const elements = [
-        ...document.querySelectorAll(
-            'button, a, [role="button"], input[type="button"], input[type="submit"]'
-        )
-    ];
-
-    const candidates = elements.filter(element => {
-        const text = (
+    function normalizeButtonText(element) {
+        return (
             element.innerText ||
             element.textContent ||
             element.value ||
             ''
-        ).trim().replace(/\s+/g, ' ');
-
-        return /save.{0,15}spot/i.test(text);
-    });
-
-    const report = {
-        url: location.href,
-        readyState: document.readyState,
-        elementsChecked: elements.length,
-        matchingButtons: candidates.length,
-        candidates: candidates.slice(0, 10).map(element => {
-            let card = element;
-            let campaignText = '';
-
-            for (let depth = 0; card && depth < 9; depth++, card = card.parentElement) {
-                const text = (card.innerText || card.textContent || '')
-                    .replace(/\s+/g, ' ')
-                    .trim();
-
-                if (/spots?\s+currently\s+available/i.test(text)) {
-                    campaignText = text.slice(0, 500);
-                    break;
-                }
-            }
-
-            return {
-                tag: element.tagName,
-                text: (
-                    element.innerText ||
-                    element.textContent ||
-                    element.value ||
-                    ''
-                ).trim().replace(/\s+/g, ' ').slice(0, 100),
-                role: element.getAttribute('role'),
-                className: String(element.className || '').slice(0, 150),
-                disabled: !!element.disabled,
-                visible: !!element.getClientRects().length,
-                campaignId: getCampaignIdFromCard(element),
-                surroundingCampaignText: campaignText,
-                html: element.outerHTML.slice(0, 500)
-            };
-        })
-    };
-
-    const signature = JSON.stringify(report);
-
-    if (signature !== lastScanReport) {
-        lastScanReport = signature;
-        console.log('[sg] BUTTON DIAGNOSTIC:', JSON.stringify(report));
+        ).replace(/\s+/g, ' ').trim();
     }
-}
 
-function startAutoEntry() {
-    setHud('AUTO ENTRY DIAGNOSTIC');
+    function startAutoEntry() {
+        setHud('BUTTON DIAGNOSTIC');
 
-    const observer = new MutationObserver(scanCampaignButtons);
+        const observer = new MutationObserver(scanCampaignButtons);
 
-    if (document.documentElement) {
         observer.observe(document.documentElement, {
             childList: true,
             subtree: true,
@@ -1142,15 +945,15 @@ function startAutoEntry() {
             attributes: true,
             attributeFilter: ['disabled', 'aria-disabled']
         });
+
+        scanCampaignButtons();
+
+        setInterval(scanCampaignButtons, 1000);
+
+        console.log('[sg] diagnostic scanner started');
     }
 
-    scanCampaignButtons();
-    setInterval(scanCampaignButtons, 1000);
-
-    console.log('[sg] diagnostic scanner started');
-}
-
-// ===== END AUTOMATIC CAMPAIGN ENTRY =====
+    // ===== END CAMPAIGN BUTTON DIAGNOSTICS =====
 
     function formatLeft(ms) {
         if (ms == null) return 'no session cookie';

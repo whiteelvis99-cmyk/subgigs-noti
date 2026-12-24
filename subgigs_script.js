@@ -1087,20 +1087,38 @@ function scanCampaignButtons() {
         readyState: document.readyState,
         elementsChecked: elements.length,
         matchingButtons: candidates.length,
-        candidates: candidates.slice(0, 10).map(element => ({
-            tag: element.tagName,
-            text: (
-                element.innerText ||
-                element.textContent ||
-                element.value ||
-                ''
-            ).trim().replace(/\s+/g, ' ').slice(0, 100),
-            role: element.getAttribute('role'),
-            className: String(element.className || '').slice(0, 150),
-            disabled: !!element.disabled,
-            campaignId: getCampaignIdFromCard(element),
-            html: element.outerHTML.slice(0, 400)
-        }))
+        candidates: candidates.slice(0, 10).map(element => {
+            let card = element;
+            let campaignText = '';
+
+            for (let depth = 0; card && depth < 9; depth++, card = card.parentElement) {
+                const text = (card.innerText || card.textContent || '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+
+                if (/spots?\s+currently\s+available/i.test(text)) {
+                    campaignText = text.slice(0, 500);
+                    break;
+                }
+            }
+
+            return {
+                tag: element.tagName,
+                text: (
+                    element.innerText ||
+                    element.textContent ||
+                    element.value ||
+                    ''
+                ).trim().replace(/\s+/g, ' ').slice(0, 100),
+                role: element.getAttribute('role'),
+                className: String(element.className || '').slice(0, 150),
+                disabled: !!element.disabled,
+                visible: !!element.getClientRects().length,
+                campaignId: getCampaignIdFromCard(element),
+                surroundingCampaignText: campaignText,
+                html: element.outerHTML.slice(0, 500)
+            };
+        })
     };
 
     const signature = JSON.stringify(report);
@@ -1109,6 +1127,27 @@ function scanCampaignButtons() {
         lastScanReport = signature;
         console.log('[sg] BUTTON DIAGNOSTIC:', JSON.stringify(report));
     }
+}
+
+function startAutoEntry() {
+    setHud('AUTO ENTRY DIAGNOSTIC');
+
+    const observer = new MutationObserver(scanCampaignButtons);
+
+    if (document.documentElement) {
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['disabled', 'aria-disabled']
+        });
+    }
+
+    scanCampaignButtons();
+    setInterval(scanCampaignButtons, 1000);
+
+    console.log('[sg] diagnostic scanner started');
 }
 
 // ===== END AUTOMATIC CAMPAIGN ENTRY =====

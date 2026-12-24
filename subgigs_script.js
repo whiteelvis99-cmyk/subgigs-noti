@@ -833,99 +833,30 @@ async function verifyAndAlert(campaignId) {
             if (alertNextCheck.size > 1000) alertNextCheck.clear();
         } catch (e) {}
     }
-    // ===== CAMPAIGN BUTTON DIAGNOSTICS =====
+    // ===== AUTOMATIC SAVE-A-SPOT ENTRY =====
 
-    let lastScanReport = '';
+    const ATTEMPTED_KEY = 'sg_attempted_entries';
+    const attemptedEntries = new Set();
+    let entryObserver = null;
+    let lastSuccessfulAttempt = null;
 
-    function getCampaignIdFromCard(button) {
-        let node = button;
-
-        for (let depth = 0; depth < 9 && node; depth++) {
-            const ids = new Set();
-
-            for (const link of node.querySelectorAll('a[href]')) {
-                try {
-                    const match = new URL(link.href, location.href).pathname.match(ID_RE);
-                    if (match) ids.add(match[1]);
-                } catch (e) {}
+    function loadAttemptedEntries() {
+        try {
+            const saved = JSON.parse(gmGet(ATTEMPTED_KEY, '[]') || '[]');
+            if (Array.isArray(saved)) {
+                saved.forEach(key => {
+                    if (typeof key === 'string') attemptedEntries.add(key);
+                });
             }
-
-            if (ids.size === 1) return [...ids][0];
-            if (ids.size > 1) return null;
-
-            node = node.parentElement;
-        }
-
-        return null;
+        } catch (e) {}
     }
 
-    function scanCampaignButtons() {
-        if (
-            isLoginPage() ||
-            !location.pathname.startsWith('/campaigns') ||
-            isSnagPage()
-        ) return;
-
-        const elements = [
-            ...document.querySelectorAll(
-                'button, a, [role="button"], input[type="button"], input[type="submit"]'
-            )
-        ];
-
-        const candidates = elements.filter(element => {
-            const text = normalizeButtonText(element);
-            return /save.{0,20}spot/i.test(text);
-        });
-
-        const report = {
-            page: location.href,
-            readyState: document.readyState,
-            elementsChecked: elements.length,
-            matchingButtons: candidates.length,
-
-            candidates: candidates.slice(0, 10).map(element => {
-                let card = element;
-                let surroundingText = '';
-
-                for (let depth = 0; card && depth < 9; depth++, card = card.parentElement) {
-                    const text = (card.innerText || card.textContent || '')
-                        .replace(/\s+/g, ' ')
-                        .trim();
-
-                    if (text.length > 30) {
-                        surroundingText = text.slice(0, 500);
-                        if (text.length > 100) break;
-                    }
-                }
-
-                return {
-                    tag: element.tagName,
-                    text: normalizeButtonText(element),
-                    role: element.getAttribute('role'),
-                    className: String(element.className || '').slice(0, 150),
-                    disabled: !!element.disabled,
-                    ariaDisabled: element.getAttribute('aria-disabled'),
-                    visible: !!element.getClientRects().length,
-                    campaignId: getCampaignIdFromCard(element),
-                    surroundingText,
-                    html: element.outerHTML.slice(0, 600)
-                };
-            })
-        };
-
-        const signature = JSON.stringify(report);
-
-        if (signature !== lastScanReport) {
-            lastScanReport = signature;
-            console.log(
-                '[sg] BUTTON DIAGNOSTIC:',
-                JSON.stringify(report)
-            );
-        }
+    function saveAttemptedEntries() {
+        gmSet(ATTEMPTED_KEY, JSON.stringify([...attemptedEntries].slice(-1000)));
     }
 
     function normalizeButtonText(element) {
-        return (
+        return String(
             element.innerText ||
             element.textContent ||
             element.value ||
@@ -933,27 +864,217 @@ async function verifyAndAlert(campaignId) {
         ).replace(/\s+/g, ' ').trim();
     }
 
-    function startAutoEntry() {
-        setHud('BUTTON DIAGNOSTIC');
+    function getCampaignCard(button) {
+        return button.closest('.card') ||
+            button.closest('[class*="campaign-card"]') ||
+            button.parentElement?.parentElement?.parentElement ||
+            button.parentElement;
+    }
 
-        const observer = new MutationObserver(scanCampaignButtons);
+    function getCampaignIdFromCard(card) {
+        if (!card) return null;
+
+        const nodes = [
+            card,
+            ...card.querySelectorAll('[data-campaign-id], [data-id], a[href]')
+        ];
+
+        for (const node of nodes) {
+            const directId =
+                node.getAttribute?.('data-campaign-id') ||
+                node.getAttribute?.('data-id');
+
+            if (directId && isCampaignId(directId)) return directId;
+
+            const href = node.getAttribute?.('href');
+            if (href) {
+                try {
+                    const match = new URL(href, location.href).pathname.match(ID_RE);
+                    if (match) return match[1];
+                } catch (e) {}
+            }
+        }
+
+        return null;
+    }
+
+    function getCampaignKey(card) {
+        const id = getCampaignIdFromCard(card);
+        if (id) return id;
+
+        // Fallback for cards without a campaign URL or ID.
+        const heading = card?.querySelector('h1,h2,h3')?.textContent?.trim() || '';
+        const footer = card?.querySelector('.footer')?.textContent?.trim() || '';
+        const reference = card?.querySelector('.reference')?.textContent?.trim() || '';
+
+        if (!heading && !footer && !reference) return null;
+
+        return `card:${heading}|${footer}|${reference}`;
+    }
+
+    function isButtonReady(button) {
+        if (!button || !button.isConnected) return false;
+        if (button.disabled || button.matches(':disabled')) return false;
+        if (button.getAttribute('aria-disabled') === 'true') return false;
+        if (!button.getClientRects().length) return false;
+
+        const style = getComputedStyle(button);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+
+        return true;
+    }
+
+    function findSaveButtons() {
+        // Exact selector from the supplied campaign HTML.
+        const exact = [...document.querySelectorAll('button.btn.save')];
+
+        // Strict text fallback in case the live site's classes differ.
+        const fallback = [...document.querySelectorAll('button')]
+            .filter(button => /^save a spot$/i.test(normalizeButtonText(button)));
+
+        return [...new Set([...exact, ...fallback])]
+            .filter(button => /^save a spot$/i.test(normalizeButtonText(button)));
+    }
+
+    function watchEntryConfirmation() {
+        if (entryObserver) return;
+
+        entryObserver = new MutationObserver(mutations => {
+            if (!lastSuccessfulAttempt) return;
+
+            // Only accept confirmation shortly after an actual click.
+            if (Date.now() - lastSuccessfulAttempt.time > 15000) {
+                lastSuccessfulAttempt = null;
+                return;
+            }
+
+            for (const mutation of mutations) {
+                for (const node of mutation.addedNodes) {
+                    const text = String(
+                        node.textContent || ''
+                    ).replace(/\s+/g, ' ').trim();
+
+                    if (!text) continue;
+
+                    if (
+                        /you have entered|successfully entered|already entered this campaign/i.test(text)
+                    ) {
+                        const attempt = lastSuccessfulAttempt;
+                        lastSuccessfulAttempt = null;
+
+                        if (isCampaignId(attempt.campaignId)) {
+                            markEntered(attempt.campaignId);
+                        }
+
+                        console.log('[sg] entry confirmed:', attempt.key);
+
+                        desktopNotice(
+                            'Spot entered successfully',
+                            attempt.url
+                        );
+
+                        return;
+                    }
+                }
+            }
+        });
+
+        entryObserver.observe(document.documentElement, {
+            childList: true,
+            subtree: true
+        });
+    }
+
+    function clickSaveButtons() {
+        if (
+            document.readyState !== 'complete' ||
+            isLoginPage() ||
+            isSnagPage() ||
+            !location.pathname.startsWith('/campaigns')
+        ) return;
+
+        const buttons = findSaveButtons();
+
+        for (const button of buttons) {
+            if (!isButtonReady(button)) continue;
+
+            const card = getCampaignCard(button);
+            const key = getCampaignKey(card);
+
+            if (!key || attemptedEntries.has(key)) continue;
+
+            // Do not click if the card clearly says it is full.
+            const cardText = String(card?.innerText || '').toLowerCase();
+
+            if (
+                /reached its entry limit|0 spots currently available|0 left\b/.test(cardText)
+            ) {
+                continue;
+            }
+
+            // Save the attempt before clicking to prevent duplicate clicks.
+            attemptedEntries.add(key);
+            saveAttemptedEntries();
+
+            const campaignId = getCampaignIdFromCard(card);
+            const url = campaignId
+                ? `${location.origin}/campaigns/${campaignId}`
+                : location.href;
+
+            lastSuccessfulAttempt = {
+                key,
+                campaignId,
+                url,
+                time: Date.now()
+            };
+
+            console.log('[sg] clicking Save a spot:', key);
+
+            try {
+                button.click();
+            } catch (error) {
+                console.error('[sg] click failed:', error);
+                lastSuccessfulAttempt = null;
+            }
+        }
+    }
+
+    function startAutoEntry() {
+        loadAttemptedEntries();
+        watchEntryConfirmation();
+
+        setHud('AUTO ENTRY WATCHING');
+
+        const startScanning = () => {
+            if (document.readyState !== 'complete') return;
+            clickSaveButtons();
+        };
+
+        // Watch for campaign cards and buttons appearing dynamically.
+        const observer = new MutationObserver(startScanning);
 
         observer.observe(document.documentElement, {
             childList: true,
             subtree: true,
             characterData: true,
             attributes: true,
-            attributeFilter: ['disabled', 'aria-disabled']
+            attributeFilter: ['disabled', 'aria-disabled', 'class']
         });
 
-        scanCampaignButtons();
+        // Also scan repeatedly in case the page updates without a useful mutation.
+        window.addEventListener('load', () => {
+            setTimeout(startScanning, 500);
+        }, { once: true });
 
-        setInterval(scanCampaignButtons, 1000);
+        setInterval(startScanning, 500);
 
-        console.log('[sg] diagnostic scanner started');
+        startScanning();
+
+        console.log('[sg] automatic Save a spot clicking is active');
     }
 
-    // ===== END CAMPAIGN BUTTON DIAGNOSTICS =====
+    // ===== END AUTOMATIC SAVE-A-SPOT ENTRY =====
+
 
     function formatLeft(ms) {
         if (ms == null) return 'no session cookie';
